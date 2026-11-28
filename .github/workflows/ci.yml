@@ -1,13 +1,31 @@
-# LombokValidator CI — ecosystem shared workflow + local gates (S6).
-# Job yang merujuk port/artefak yang belum ada diberi guard hashFiles agar
-# "skipped" (tetap hijau), BUKAN dihapus (DELTA B / S6).
-name: ci
+# CI — LombokValidator: all ports must produce identical error structures
+# over the same 1124 shared test vectors (SHA-256 pinned in docs/SPEC_*).
+#
+# Style follows the ecosystem reference CI (codinglombok/LombokVector):
+#   - standalone local gates, pinned third-party actions (SHA + version comment)
+#   - OS matrix for the reference and the mandatory npm port
+#   - a `standards` job binding the vector hash and the DOCS PACK
+#   - future ports stay fenced by hashFiles guards: they show as skipped
+#     (green) until their manifest exists — NEVER deleted (S6 / DELTA B).
+name: CI
+
+permissions:
+  contents: read
+
 on:
-  pull_request:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  # Ecosystem-level shared checks (org reusable workflow). Kept per S6
+  # (existing jobs are never removed). Pin the ref once the org owner
+  # confirms a commit SHA — see TECH DEBT TD-4.
   lombok-ci:
     uses: codinglombok/.github/.github/workflows/lombok-ci.yml@main
     with:
@@ -15,57 +33,128 @@ jobs:
       package_name: lombokvalidator
 
   rust:
-    name: rust (acuan) — clippy, no_std, test + vectors
-    runs-on: ubuntu-latest
-    if: ${{ hashFiles('rust/Cargo.toml') != '' }}
+    name: Rust (${{ matrix.os }}) — reference
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: rust
     steps:
-      - uses: actions/checkout@v4
-      # Path dependency ../../LombokLocale/rust → sibling di luar workspace.
-      # (TECH DEBT: ganti ke versi registry sebelum publish crates.io.)
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      # Path dependency ../../LombokLocale/rust → clone the sibling one level
+      # above the workspace (TD-1 replaces this with a registry version).
       - name: Checkout LombokLocale sibling (path dependency)
+        shell: bash
         run: git clone --depth 1 https://github.com/codinglombok/LombokLocale.git "$GITHUB_WORKSPACE/../LombokLocale"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
         with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: rust
+      - name: rustfmt
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
       - name: clippy -D warnings (S5)
-        working-directory: rust
         run: cargo clippy --all-targets --all-features -- -D warnings
-      - name: no_std + alloc build proof
-        working-directory: rust
-        run: cargo build --no-default-features
-      - name: test — unit + robustness + catalogs + 1124 shared vectors
-        working-directory: rust
+      - name: tests — unit + robustness + catalogs + 1124 shared vectors
         run: cargo test --release
 
-  typescript:
-    name: typescript (port wajib npm) — typecheck, test, coverage
+  rust-targets:
+    name: Rust targets (no_std, MSRV)
     runs-on: ubuntu-latest
-    if: ${{ hashFiles('typescript/package.json') != '' }}
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout LombokLocale sibling (path dependency)
+        shell: bash
+        run: git clone --depth 1 https://github.com/codinglombok/LombokLocale.git "$GITHUB_WORKSPACE/../LombokLocale"
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: stable
+      - name: no_std + alloc build proof
+        run: cargo build --no-default-features
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: "1.75"
+      - name: MSRV 1.75
+        run: cargo +1.75 check --lib
+
+  rust-coverage:
+    name: Rust coverage (llvm-cov, S4 gate)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout LombokLocale sibling (path dependency)
+        shell: bash
+        run: git clone --depth 1 https://github.com/codinglombok/LombokLocale.git "$GITHUB_WORKSPACE/../LombokLocale"
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        with:
+          tool: cargo-llvm-cov
+      # S4: >=95% lines (current baseline 98.60%).
+      - run: cargo llvm-cov --fail-under-lines 95
+
+  typescript:
+    name: TypeScript (${{ matrix.os }}, Node ${{ matrix.node }}) — mandatory npm port
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [20, 22, 24]
     defaults:
       run:
         working-directory: typescript
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
+          node-version: ${{ matrix.node }}
           cache: npm
           cache-dependency-path: typescript/package-lock.json
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - run: npm run coverage
+      - run: npm run build
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        run: npm pack --dry-run
+
+  standards:
+    name: Standards (vector hash, docs doctor)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Vector file hash matches the hash pinned in the SPEC
+        run: |
+          ACTUAL="$(sha256sum vectors/lombokvalidator-vectors-v1.json | cut -d' ' -f1)"
+          echo "vector sha256: ${ACTUAL}"
+          grep -q "${ACTUAL}" docs/SPEC_LombokValidator_0.1.0.md
+      - name: lombok doctor docs
+        run: bash scripts/lombok-doctor-docs.sh LombokValidator .
+
+  # ---- future ports: hashFiles-guarded (skipped until the manifest exists) ----
 
   python-port:
-    name: python port (belum ada — skipped sampai pyproject.toml ada)
+    name: Python port (skipped until python/pyproject.toml exists)
     runs-on: ubuntu-latest
     if: ${{ hashFiles('python/pyproject.toml') != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
       - run: pip install -e '.[dev]'
@@ -73,24 +162,24 @@ jobs:
       - run: ruff check . && mypy --strict src
 
   go-port:
-    name: go port (belum ada — skipped sampai go.mod ada)
+    name: Go port (skipped until go/go.mod exists)
     runs-on: ubuntu-latest
     if: ${{ hashFiles('go/go.mod') != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: 'stable'
       - run: go vet ./...
       - run: go test ./...
 
   php-port:
-    name: php port (belum ada — skipped sampai composer.json ada)
+    name: PHP port (skipped until php/composer.json exists)
     runs-on: ubuntu-latest
     if: ${{ hashFiles('php/composer.json') != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
         with:
           php-version: '8.3'
       - run: composer validate --strict

@@ -12,3 +12,8 @@ Stucture Repo_*.md
 TECH DEBT_*.md
 Architecture_*.md
 Masterplan_*.md
+# local engineering-session artifacts (not repo content)
+/dist-info/
+typescript/*.tgz
+/docs/Architecture_*.md
+/docs/Masterplan_*.md

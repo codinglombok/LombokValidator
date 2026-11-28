@@ -24,8 +24,8 @@ Replace the `lomboklocale` path-dep → crates.io. **DoD**: `cargo build` withou
 ### ID-06 Vector expansion from the field
 Collect real mis-validation cases (issues) → turn them into vectors first (red on wrong ports), then fix. **DoD**: every bug fix ships ≥1 new vector case + SPEC hash bump + a Changelog entry.
 
-### ID-07 Rust coverage gate in CI (TD-7)
-**DoD**: the rust job runs `cargo llvm-cov --fail-under-lines 95` green.
+### ID-07 Rust coverage gate in CI (TD-7) ✅
+**DoD**: the rust job runs `cargo llvm-cov --fail-under-lines 95` green. (Achieved — the `rust-coverage` job is live in ci.yml; baseline 98.60% lines.)
 
 ## P2 — Mid-term
 
